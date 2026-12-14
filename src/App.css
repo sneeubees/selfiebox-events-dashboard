@@ -2455,6 +2455,10 @@ button.report-th.is-sorted { color: var(--blue); }
 .finx-ladder-field .finx-input-amount { width: 92px; }
 .finx-directors { display: grid; grid-template-columns: repeat(2, minmax(260px, 1fr)); gap: 14px; }
 @media (max-width: 720px) { .finx-directors { grid-template-columns: 1fr; } }
+.finx-hist-gap { display: inline-block; width: 7px; }
+.finx-salaries td { vertical-align: middle; }
+.finx-salaries .finx-input-amount { width: 110px; }
+.finx-salaries tfoot td { border-top: 1px solid rgba(140, 170, 220, 0.25); }
 
 /* Booking build-up drill-down (Turnover month cells) */
 .turnover-value-cell.is-drillable { cursor: pointer; }

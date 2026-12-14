@@ -7155,6 +7155,7 @@ const INFO_NAV = [
     { key: 'turnover', label: 'Turnover Figures' },
     { key: 'expenses', label: 'Expenses' },
     { key: 'commission', label: 'Commission' },
+    { key: 'salaries', label: 'Salaries' },
     { key: 'directors', label: 'Directors' },
   ] },
   { type: 'group', key: 'web', label: 'Website', icon: NAV_ICON.website, children: [
@@ -7249,6 +7250,7 @@ function WebsiteStatsPage({ onClose, isAdmin, canAccess, initialTab, turnover, r
         {tab === 'turnover' ? <TurnoverView isAdmin={isAdmin} turnover={turnover} /> : null}
         {tab === 'expenses' ? <ExpensesView /> : null}
         {tab === 'commission' ? <CommissionView reports={reports} /> : null}
+        {tab === 'salaries' ? <SalariesView /> : null}
         {tab === 'directors' ? <DirectorsView /> : null}
         {tab === 'website' ? <WebsiteStatsView isAdmin={isAdmin} connectUrl={connectUrl} openConnect={openConnect} /> : null}
         {tab === 'seo' ? <SeoStatsView isAdmin={isAdmin} connectUrl={connectUrl} openConnect={openConnect} /> : null}
@@ -7557,6 +7559,150 @@ function DirectorsView() {
         ))}
       </div>
       {dirty ? <p className="webstats-muted finx-note">Unsaved changes — totals update live; hit Save changes to persist.</p> : null}
+    </>}
+  </div>;
+}
+
+// ---- Finances: Employee salaries + bonuses per year ----
+// Shown until the first save; after that the stored doc (salariesCurrent) wins.
+const SALARIES_SEED = {
+  years: {
+    2025: [
+      { name: 'TK', salary: '', bonus: 15000, note: 'R5 000 deducted - should have been R20 000' },
+      { name: 'Tamika', salary: '', bonus: 7500, note: '' },
+      { name: 'Nicole', salary: '', bonus: 13000, note: '' },
+      { name: 'Tshepo', salary: '', bonus: 7000, note: '' },
+      { name: 'Barbara', salary: '', bonus: 20000, note: '' },
+      { name: 'KB', salary: '', bonus: 1500, note: '' },
+      { name: 'Esther', salary: '', bonus: 17000, note: '' },
+      { name: 'Andrea', salary: '', bonus: 0, note: '' },
+    ],
+  },
+};
+function normalizeSalariesData(raw) {
+  const data = structuredClone(raw && raw.years ? raw : SALARIES_SEED);
+  Object.keys(data.years).forEach((y) => {
+    if (!Array.isArray(data.years[y])) data.years[y] = [];
+    data.years[y] = data.years[y].map((r) => ({ name: r?.name || '', salary: r?.salary ?? '', bonus: r?.bonus ?? '', note: r?.note || '' }));
+  });
+  return data;
+}
+const salaryYears = (data) => Object.keys(data?.years || {}).map(Number).filter(Number.isFinite).sort((a, b) => a - b);
+// Blank stays blank ("not filled in"), a typed 0 is a real R0.
+const parseSalaryAmount = (value) => {
+  const t = String(value ?? '').replace(/[^0-9.-]/g, '');
+  if (t === '' || t === '-' || t === '.') return '';
+  const n = Number(t);
+  return Number.isFinite(n) ? n : '';
+};
+const salaryCell = (value) => (value === '' || value === null || value === undefined ? '—' : finR(Number(value) || 0));
+
+function SalariesView() {
+  const current = useQuery(api.expenses.getSalaries, {});
+  const saveSalaries = useMutation(api.expenses.saveSalaries);
+  const [draft, setDraft] = useState(null);
+  const [year, setYear] = useState(null);
+  const [editing, setEditing] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (current === undefined || draft !== null) return;
+    const data = normalizeSalariesData(current?.data);
+    setDraft(data);
+    const ys = salaryYears(data);
+    setYear(ys[ys.length - 1] ?? null);
+    // eslint-disable-next-line
+  }, [current]);
+
+  const mutate = (fn) => setDraft((cur) => { const next = structuredClone(cur); fn(next); setDirty(true); return next; });
+  const rows = draft && year !== null ? (draft.years[year] || []) : [];
+  const setField = (i, field, value) => mutate((d) => {
+    d.years[year][i][field] = (field === 'salary' || field === 'bonus') ? parseSalaryAmount(value) : value;
+  });
+  const addPerson = () => mutate((d) => { d.years[year].push({ name: 'New employee', salary: '', bonus: '', note: '' }); });
+  const removePerson = (i) => mutate((d) => { d.years[year].splice(i, 1); });
+  const addYear = () => {
+    const ys = salaryYears(draft);
+    const next = ys.length ? ys[ys.length - 1] + 1 : new Date().getFullYear();
+    // New year starts with the same people and blank amounts.
+    mutate((d) => { d.years[next] = (ys.length ? d.years[ys[ys.length - 1]] : []).map((r) => ({ name: r.name, salary: '', bonus: '', note: '' })); });
+    setYear(next);
+  };
+  const removeYear = (y) => {
+    if (!window.confirm(`Remove ${y} and all its salaries and bonuses?`)) return;
+    mutate((d) => { delete d.years[y]; });
+    const left = salaryYears(draft).filter((v) => v !== y);
+    setYear(left[left.length - 1] ?? null);
+  };
+
+  const saveChanges = async () => {
+    setBusy(true);
+    try { await saveSalaries({ data: draft }); setDirty(false); setEditing(false); }
+    catch (e) { window.alert('Could not save: ' + (e?.message || e)); }
+    setBusy(false);
+  };
+  const discardChanges = () => {
+    const data = normalizeSalariesData(current?.data);
+    setDraft(data); setDirty(false); setEditing(false);
+    const ys = salaryYears(data);
+    if (!ys.includes(year)) setYear(ys[ys.length - 1] ?? null);
+  };
+
+  const sum = (field) => rows.reduce((a, r) => a + (Number(r[field]) || 0), 0);
+  const years = draft ? salaryYears(draft) : [];
+
+  return <div className="statspage-view">
+    <header className="statspage-viewhead">
+      <div><h2>Salaries</h2><p>Employee salaries and bonuses per year.</p></div>
+      <div className="webstats-controls">
+        {editing
+          ? <>
+              <button className="primary-button" type="button" onClick={saveChanges} disabled={busy || !dirty}>{busy ? 'Saving…' : 'Save changes'}</button>
+              <button className="ghost-button" type="button" onClick={discardChanges} disabled={busy}>Cancel</button>
+            </>
+          : <button className="ghost-button" type="button" onClick={() => setEditing(true)} disabled={!draft}>Edit</button>}
+      </div>
+    </header>
+    {!draft ? <div className="webstats-empty">Loading&hellip;</div> : <>
+      <div className="finx-history">
+        <span className="finx-history-label">Year</span>
+        {years.map((y) => (
+          <span className={`finx-hist-pill${y === year ? ' is-active' : ''}`} key={y}>
+            <button className="finx-hist-open" type="button" onClick={() => setYear(y)}>{y}</button>
+            {editing ? <button className="finx-hist-del" type="button" aria-label={`Remove ${y}`} onClick={() => removeYear(y)}>&times;</button> : <span className="finx-hist-gap" />}
+          </span>
+        ))}
+        {editing ? <button className="finx-add-cat" type="button" onClick={addYear}>+ Add {years.length ? years[years.length - 1] + 1 : new Date().getFullYear()}</button> : null}
+        {!years.length && !editing ? <span className="webstats-muted">No years yet — click Edit to add one.</span> : null}
+      </div>
+      {year !== null ? <>
+        <div className="webstats-kpis finx-kpis">
+          <div className="webstats-kpi"><div className="webstats-kpi-val">{rows.some((r) => r.salary !== '') ? finR(sum('salary')) : '—'}</div><div className="webstats-kpi-label">Salaries {year}</div></div>
+          <div className="webstats-kpi is-highlight"><div className="webstats-kpi-val">{finR(sum('bonus'))}</div><div className="webstats-kpi-label">Bonuses {year}</div></div>
+          <div className="webstats-kpi"><div className="webstats-kpi-val">{rows.length}</div><div className="webstats-kpi-label">Employees</div></div>
+        </div>
+        <div className="webstats-section">
+          <div className="ads-table-wrap"><table className="ads-table finx-table finx-salaries">
+            <thead><tr><th>Employee</th><th>Salary</th><th>Bonus</th><th>Note</th>{editing ? <th aria-label="Remove" /> : null}</tr></thead>
+            <tbody>
+              {rows.map((r, i) => editing
+                ? <tr key={i}>
+                    <td><input className="finx-input" value={r.name} onChange={(e) => setField(i, 'name', e.target.value)} /></td>
+                    <td><input className="finx-input finx-input-amount" inputMode="numeric" placeholder="—" value={r.salary} onChange={(e) => setField(i, 'salary', e.target.value)} /></td>
+                    <td><input className="finx-input finx-input-amount" inputMode="numeric" placeholder="—" value={r.bonus} onChange={(e) => setField(i, 'bonus', e.target.value)} /></td>
+                    <td><input className="finx-input" value={r.note} onChange={(e) => setField(i, 'note', e.target.value)} /></td>
+                    <td><button className="finx-del" type="button" aria-label="Remove" onClick={() => removePerson(i)}>&times;</button></td>
+                  </tr>
+                : <tr key={i}><td>{r.name}</td><td>{salaryCell(r.salary)}</td><td>{salaryCell(r.bonus)}</td><td className="webstats-muted">{r.note}</td></tr>)}
+              {!rows.length ? <tr><td colSpan={editing ? 5 : 4} className="webstats-muted">No employees for {year} yet.</td></tr> : null}
+            </tbody>
+            {rows.length ? <tfoot><tr><td><strong>Total</strong></td><td><strong>{rows.some((r) => r.salary !== '') ? finR(sum('salary')) : '—'}</strong></td><td><strong>{finR(sum('bonus'))}</strong></td><td />{editing ? <td /> : null}</tr></tfoot> : null}
+          </table></div>
+          {editing ? <button className="finx-add-item" type="button" onClick={addPerson}>+ Add employee</button> : null}
+        </div>
+      </> : null}
+      {dirty ? <p className="webstats-muted finx-note">Unsaved changes — hit Save changes to keep them.</p> : null}
     </>}
   </div>;
 }

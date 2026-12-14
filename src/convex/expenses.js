@@ -134,3 +134,28 @@ export const saveDirectors = mutation({
     return { ok: true };
   },
 });
+
+// ---- Employee salaries + bonuses per year (Finances > Salaries) ----
+// Single editable doc: { years: { "2025": [{ name, salary, bonus, note }, ...] } }
+// salary/bonus are numbers, or "" when not filled in yet. Admin only.
+export const getSalaries = query({
+  args: {},
+  handler: async (ctx) => {
+    try { await requireAdmin(ctx); } catch { return null; }
+    const row = await ctx.db.query("salariesCurrent").first();
+    if (!row) return { exists: false, data: null, updatedAt: null };
+    return { exists: true, data: row.data, updatedAt: row.updatedAt };
+  },
+});
+
+export const saveSalaries = mutation({
+  args: { data: v.any() },
+  handler: async (ctx, { data }) => {
+    const user = await requireAdmin(ctx);
+    const now = Date.now();
+    const row = await ctx.db.query("salariesCurrent").first();
+    if (row) await ctx.db.patch(row._id, { data, updatedAt: now, updatedByEmail: user.email || "" });
+    else await ctx.db.insert("salariesCurrent", { data, updatedAt: now, updatedByEmail: user.email || "" });
+    return { ok: true };
+  },
+});
