@@ -145,3 +145,59 @@ export const adminAttachEventFile = internalMutation({
     return { attached: true, filledInvoiceNumber: Boolean(patch.invoiceNumber) };
   },
 });
+
+// Internal (admin key / CLI only): correct the quote number, invoice number
+// and/or ExVAT Auto on KZN/NW-only rows where the PDF reader picked up the
+// wrong document (e.g. another booking's invoice uploaded to the row) or kept
+// a quote amount after the invoice came in. Same guards as setRegionalExclJc:
+// a field is only changed if it still holds the value the caller read, and
+// every change is written to the row's activity log.
+const DOCUMENT_FIELDS = ["quoteNumber", "invoiceNumber", "exVatAuto"];
+
+export const setRegionalDocumentFields = internalMutation({
+  args: {
+    changes: v.array(v.object({
+      id: v.id("events"),
+      field: v.union(v.literal("quoteNumber"), v.literal("invoiceNumber"), v.literal("exVatAuto")),
+      expected: v.string(),
+      value: v.string(),
+      reason: v.string(),
+    })),
+    actorName: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const applied = [];
+    const skipped = [];
+    // Sequential on purpose: Promise.all over ctx.db has crashed this backend.
+    for (const change of args.changes) {
+      if (!DOCUMENT_FIELDS.includes(change.field)) { skipped.push({ id: change.id, why: "field not allowed" }); continue; }
+      const event = await ctx.db.get(change.id);
+      if (!event) { skipped.push({ id: change.id, why: "not found" }); continue; }
+      const branches = event.branch || [];
+      if (!branches.length || !branches.every((b) => EXCL_JC_ALLOWED_BRANCHES.has(b))) {
+        skipped.push({ id: change.id, why: `branch ${branches.join(",")} not KZN/NW only` });
+        continue;
+      }
+      const current = String(event[change.field] ?? "");
+      if (current !== change.expected) {
+        skipped.push({ id: change.id, field: change.field, why: `changed since read (now "${current}")` });
+        continue;
+      }
+      await ctx.db.patch(event._id, { [change.field]: change.value, updatedAt: Date.now() });
+      const eventName = event.name || "Untitled event";
+      const label = change.field === "exVatAuto" ? "ExVAT Auto" : change.field === "quoteNumber" ? "Quote #" : "Invoice #";
+      const text = `${label} ${current || "(blank)"} -> ${change.value || "(blank)"} (${change.reason}).`;
+      await ctx.db.insert("activityLog", {
+        workspaceYear: event.workspaceYear,
+        eventId: event._id,
+        eventName,
+        text,
+        shortText: `${eventName}: ${text}`.slice(0, 120),
+        actorName: args.actorName,
+        createdAt: Date.now(),
+      });
+      applied.push({ id: change.id, field: change.field });
+    }
+    return { applied: applied.length, skipped };
+  },
+});
